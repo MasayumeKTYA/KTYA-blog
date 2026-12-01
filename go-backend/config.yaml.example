@@ -1,0 +1,39 @@
+server:
+  host: "0.0.0.0"
+  port: "8080"
+  mode: "debug"
+
+database:
+  host: "localhost"
+  port: 3306
+  user: "root"
+  password: "your_password"
+  dbname: "blog"
+  max_open_conns: 100
+  max_idle_conns: 10
+  conn_max_lifetime: 3600
+
+minio:
+  host: "localhost"
+  port: 9000
+  user: "minioadmin"
+  password: "minioadmin"
+  bucket: "blog"
+  use_ssl: false
+  public_url: "http://localhost:9000"
+
+jwt:
+  secret: "your-secret-key-change-this-in-production"
+  expire_time: 168
+  issuer: "ktya-blog"
+
+log:
+  level: "info"
+  filename: "logs/app.log"
+  max_size: 100
+  max_backups: 3
+  max_age: 7
+  compress: true
+
+register:
+  default_role_key: "user"   # 新用户注册时绑定的默认角色（sys_role.role_key）
