@@ -16,8 +16,8 @@ type UserUpdateRequest struct {
 
 // 后台新增用户请求：在 UserUpdateRequest 基础上增加用户名、密码、角色
 type UserBackCreateRequest struct {
-	UserName string  `json:"username" form:"username" binding:"required"`
-	Password string  `json:"password" form:"password" binding:"required,min=6"`
+	UserName string  `json:"username" form:"username" binding:"required,min=4,max=20"`
+	Password string  `json:"password" form:"password" binding:"required,min=8,max=64"`
 	NickName string  `json:"nickname" form:"nickname"`
 	Email    string  `json:"email" form:"email" binding:"email"`
 	Intro    string  `json:"intro" form:"intro"`
@@ -39,7 +39,7 @@ type UserBackUpdateRequest struct {
 
 type UserChangePasswordRequest struct {
 	OldPassword string `json:"oldPassword" form:"oldPassword" binding:"required"`
-	NewPassword string `json:"newPassword" form:"newPassword" binding:"required,min=6"`
+	NewPassword string `json:"newPassword" form:"newPassword" binding:"required,min=8,max=64"`
 }
 type DeleteUserRequest struct {
 	Ids []int64 `json:"ids" form:"ids" binding:"required"`
@@ -50,8 +50,8 @@ type EmailCodeRequest struct {
 }
 
 type EmailCodeVerifyRequest struct {
-	UserName string `json:"username" form:"username" binding:"required"`
-	Password string `json:"password" form:"password" binding:"required"`
+	UserName string `json:"username" form:"username" binding:"required,min=4,max=20"`
+	Password string `json:"password" form:"password" binding:"required,min=8,max=64"`
 	Email    string `json:"email" form:"email" binding:"required,email"`
 	Code     string `json:"code" form:"code" binding:"required,len=6"`
 }

@@ -164,6 +164,10 @@ go build -o ktya-blog && ./ktya-blog
 GOOS=linux GOARCH=amd64 go build -o ktya-blog
 ```
 
+### 4.6 容器化部署
+
+仓库根目录的 `deploy/` 提供 Docker Compose 部署：本地用 `build-local.sh` 编译二进制并打包两个前端，`release.sh` 通过 SSH 上传产物，服务器只构建轻量运行时镜像。执行方式和配置说明见 [deploy/README.md](../deploy/README.md)。
+
 ---
 
 ## 5. 关键实现说明

@@ -18,6 +18,12 @@ type Config struct {
 	Log      LogConfig      `yaml:"log"`
 	Email    EmailConfig    `yaml:"email"`
 	Register RegisterConfig `yaml:"register"`
+	Admin    AdminConfig    `yaml:"admin"`
+}
+
+// AdminConfig 后台接口鉴权配置
+type AdminConfig struct {
+	RoleKeys []string `yaml:"role_keys"` // 允许访问后台接口的角色标识（sys_role.role_key）
 }
 
 type RegisterConfig struct {
@@ -25,10 +31,10 @@ type RegisterConfig struct {
 }
 
 type EmailConfig struct {
-	Host     string `yaml:"host"`     // SMTP 服务器地址，如 smtp.qq.com
-	Port     int    `yaml:"port"`     // 465(SSL) 或 587(STARTTLS)
-	Username string `yaml:"username"` // 发件邮箱
-	Password string `yaml:"password"` // SMTP 授权码（非登录密码）
+	Host     string `yaml:"host"`      // SMTP 服务器地址，如 smtp.qq.com
+	Port     int    `yaml:"port"`      // 465(SSL) 或 587(STARTTLS)
+	Username string `yaml:"username"`  // 发件邮箱
+	Password string `yaml:"password"`  // SMTP 授权码（非登录密码）
 	FromName string `yaml:"from_name"` // 发件人显示名称
 }
 
@@ -181,5 +187,9 @@ func setDefaults(cfg *Config) {
 
 	if cfg.Register.DefaultRoleKey == "" {
 		cfg.Register.DefaultRoleKey = "user"
+	}
+
+	if len(cfg.Admin.RoleKeys) == 0 {
+		cfg.Admin.RoleKeys = []string{"ADMIN"}
 	}
 }

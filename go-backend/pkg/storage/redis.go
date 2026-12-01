@@ -41,3 +41,11 @@ func InitRedis(cfg *config.RedisConfig) error {
 func GetRedisClient() *redis.Client {
 	return rdb
 }
+
+// CloseRedis 关闭 Redis 连接
+func CloseRedis() error {
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Close()
+}

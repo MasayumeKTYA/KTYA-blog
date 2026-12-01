@@ -57,9 +57,18 @@ func GetInfo(ctx *gin.Context) {
 }
 
 func GetAccountList(ctx *gin.Context) {
-	data, err := service.GetAccountList()
+	var req request.PageRequest
+	_ = ctx.ShouldBindQuery(&req)
+	paginated := req.Page > 0 || req.PageSize > 0
+
+	data, total, err := service.GetAccountList(req)
 	if err != nil {
 		response.Error(ctx, err)
+		return
+	}
+	if paginated {
+		req.Normalize()
+		response.SuccessPage(ctx, data, total, req.Page, req.PageSize)
 		return
 	}
 	response.Success(ctx, data)
@@ -109,7 +118,7 @@ func DeleteUser(ctx *gin.Context) {
 		return
 	}
 
-	if err := service.DeleteUser(req.Ids); err != nil {
+	if err := service.DeleteUser(req.Ids, middleware.GetUserID(ctx)); err != nil {
 		response.Error(ctx, err)
 		return
 	}
@@ -211,7 +220,7 @@ func SendEmailCode(ctx *gin.Context) {
 		return
 	}
 
-	if err := service.SendEmailCode(req.Email); err != nil {
+	if err := service.SendEmailCode(req.Email, ctx.ClientIP()); err != nil {
 		response.Error(ctx, err)
 		return
 	}

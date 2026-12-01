@@ -1,0 +1,11 @@
+# 运行时构建上下文（deploy 目录）
+.env
+release.env
+
+mysql/data
+minio/data
+redis/data
+backups
+
+# 数据库备份只留在服务器，不进镜像
+mysql/init/*.sql

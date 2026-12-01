@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"log"
 	"time"
 
 	"main/internal/database"
@@ -23,14 +24,33 @@ import (
 var ctx = context.Background()
 
 const (
-	emailCodeKeyPrefix   = "email:code:"       // 验证码 key 前缀
-	emailCodeLimitPrefix = "email:code:limit:" // 发送频率限制 key 前缀
-	emailCodeExpire      = 5 * time.Minute     // 验证码有效期
-	emailCodeSendLimit   = 60 * time.Second    // 发送间隔限制
+	emailCodeKeyPrefix      = "email:code:"           // 验证码 key 前缀
+	emailCodeLimitPrefix    = "email:code:limit:"     // 发送间隔限制 key 前缀
+	emailCodeIPHourPrefix   = "email:code:ip:hour:"   // IP 小时限流
+	emailCodeIPDayPrefix    = "email:code:ip:day:"    // IP 日限流
+	emailCodeEmailDayPrefix = "email:code:email:day:" // 邮箱日限流
+	emailCodeExpire         = 5 * time.Minute         // 验证码有效期
+	emailCodeSendLimit      = 60 * time.Second        // 发送间隔限制
+
+	emailCodeIPHourLimit   = 10 // 单 IP 每小时最多发送次数
+	emailCodeIPDayLimit    = 50 // 单 IP 每天最多发送次数
+	emailCodeEmailDayLimit = 5  // 单邮箱每天最多发送次数
 )
 
-// SendEmailCode 生成验证码并发送到指定邮箱
-func SendEmailCode(email string) error {
+// incrWithTTL 自增计数并在首次写入时设置过期时间
+func incrWithTTL(rdb *redis.Client, key string, ttl time.Duration) (int64, error) {
+	n, err := rdb.Incr(ctx, key).Result()
+	if err != nil {
+		return 0, err
+	}
+	if n == 1 {
+		rdb.Expire(ctx, key, ttl)
+	}
+	return n, nil
+}
+
+// SendEmailCode 生成验证码并发送到指定邮箱，同时按邮箱与 IP 做多维度限流
+func SendEmailCode(email string, ip string) error {
 	rdb := storage.GetRedisClient()
 	limitKey := emailCodeLimitPrefix + email
 	codeKey := emailCodeKeyPrefix + email
@@ -44,6 +64,30 @@ func SendEmailCode(email string) error {
 		return errors.WithMessage(errors.ErrBadRequest, "发送太频繁，请稍后再试")
 	}
 
+	// IP 与邮箱日限流
+	ipHourKey := emailCodeIPHourPrefix + ip
+	ipDayKey := emailCodeIPDayPrefix + ip
+	emailDayKey := emailCodeEmailDayPrefix + email
+
+	ipHourCount, err := incrWithTTL(rdb, ipHourKey, time.Hour)
+	if err != nil {
+		return errors.ErrInternalServer
+	}
+	ipDayCount, err := incrWithTTL(rdb, ipDayKey, 24*time.Hour)
+	if err != nil {
+		return errors.ErrInternalServer
+	}
+	emailDayCount, err := incrWithTTL(rdb, emailDayKey, 24*time.Hour)
+	if err != nil {
+		return errors.ErrInternalServer
+	}
+	if ipHourCount > emailCodeIPHourLimit || ipDayCount > emailCodeIPDayLimit {
+		return errors.WithMessage(errors.ErrBadRequest, "当前网络发送验证码过于频繁，请稍后再试")
+	}
+	if emailDayCount > emailCodeEmailDayLimit {
+		return errors.WithMessage(errors.ErrBadRequest, "该邮箱今日发送次数已达上限")
+	}
+
 	// 生成 6 位验证码并存入 Redis，5 分钟过期
 	code, err := utils.GenerateCode()
 	if err != nil {
@@ -53,11 +97,14 @@ func SendEmailCode(email string) error {
 		return errors.ErrInternalServer
 	}
 
-	// 发送邮件，失败则清除限制允许重试
+	// 发送邮件，失败则回滚限流计数与验证码，允许重试
 	body := buildCodeEmailBody(code)
-	if err = mailer.SendMail(email, "登录验证码", body); err != nil {
+	if err = mailer.SendMail(email, "验证码", body); err != nil {
 		rdb.Del(ctx, limitKey, codeKey)
-		return errors.WithMessage(errors.ErrInternalServer, "邮件发送失败: "+err.Error())
+		rdb.Decr(ctx, ipHourKey)
+		rdb.Decr(ctx, ipDayKey)
+		rdb.Decr(ctx, emailDayKey)
+		return errors.WithMessage(errors.ErrInternalServer, "邮件发送失败，请稍后重试")
 	}
 	return nil
 }
@@ -97,24 +144,35 @@ func registerUser(req request.EmailCodeVerifyRequest) error {
 		LoginTime: &loginTime,
 	}
 
-	return database.Transaction(func(tx *gorm.DB) error {
+	err = database.Transaction(func(tx *gorm.DB) error {
 		var role model.RoleModel
 		if err := tx.Where("role_key = ?", config.Get().Register.DefaultRoleKey).First(&role).Error; err != nil {
 			return errors.WithMessage(errors.ErrInternalServer, "默认角色不存在，请检查 register.default_role_key 配置")
 		}
 
 		if err := tx.Create(&user).Error; err != nil {
-			return errors.WithMessage(errors.ErrInternalServer, "用户注册失败: "+err.Error())
+			return err
 		}
 
 		if err := tx.Create(&model.UserRoleModel{
 			UserID: user.ID,
 			RoleID: role.ID,
 		}).Error; err != nil {
-			return errors.WithMessage(errors.ErrInternalServer, "用户角色绑定失败: "+err.Error())
+			return err
 		}
 		return nil
 	})
+	if err != nil {
+		if appErr, ok := err.(*errors.AppError); ok {
+			return appErr
+		}
+		if stderrors.Is(err, gorm.ErrDuplicatedKey) {
+			return errors.WithMessage(errors.ErrBadRequest, "用户名或邮箱已存在")
+		}
+		log.Printf("用户注册失败: %v", err)
+		return errors.ErrInternalServer
+	}
+	return nil
 }
 
 func buildCodeEmailBody(code string) string {

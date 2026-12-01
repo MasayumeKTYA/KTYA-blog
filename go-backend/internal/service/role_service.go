@@ -85,17 +85,17 @@ func AddRole(req request.RoleRequest) error {
 }
 
 func UpdateRole(req request.RoleRequest) error {
-	var count int64
-	if err := database.GetDB().Model(&model.RoleModel{}).
-		Where("id = ?", req.ID).
-		Count(&count).Error; err != nil {
-		return errors.ErrDatabaseError
-	}
-	if count == 0 {
+	var role model.RoleModel
+	if err := database.GetDB().Where("id = ?", req.ID).First(&role).Error; err != nil {
 		return errors.ErrNotFound
+	}
+	// 内置角色的 role_key 不允许修改，避免绕过后台鉴权白名单
+	if isBuiltinRoleKey(role.RoleKey) && req.RoleKey != role.RoleKey {
+		return errors.WithMessage(errors.ErrBadRequest, "内置角色不允许修改角色标识")
 	}
 
 	// role_key 唯一性校验（排除自身）
+	var count int64
 	if err := database.GetDB().Model(&model.RoleModel{}).
 		Where("role_key = ? AND id != ?", req.RoleKey, req.ID).
 		Count(&count).Error; err != nil {
@@ -125,6 +125,19 @@ func DeleteRole(id int64) error {
 	if err := database.GetDB().Where("id = ?", id).First(&role).Error; err != nil {
 		return errors.ErrNotFound
 	}
+	if isBuiltinRoleKey(role.RoleKey) {
+		return errors.WithMessage(errors.ErrBadRequest, "内置角色不允许删除")
+	}
+
+	// 仍有用户绑定时不允许删除，避免用户失去角色
+	var bound int64
+	if err := database.GetDB().Model(&model.UserRoleModel{}).
+		Where("role_id = ?", id).Count(&bound).Error; err != nil {
+		return errors.ErrDatabaseError
+	}
+	if bound > 0 {
+		return errors.WithMessage(errors.ErrBadRequest, "该角色下仍有用户，请先移除用户绑定")
+	}
 
 	err := database.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id = ?", id).Delete(&model.RoleModel{}).Error; err != nil {
@@ -145,4 +158,9 @@ func DeleteRole(id int64) error {
 		return errors.ErrDatabaseError
 	}
 	return nil
+}
+
+// isBuiltinRoleKey 判断是否为系统内置角色
+func isBuiltinRoleKey(roleKey string) bool {
+	return roleKey == "ADMIN" || roleKey == "user"
 }

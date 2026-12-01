@@ -11,6 +11,9 @@ func Setup(engine *gin.Engine) {
 	engine.Use(middleware.Recovery())
 	engine.Use(middleware.RequestID())
 
+	engine.GET("/healthz", controller.Healthz)
+	engine.GET("/readyz", controller.Readyz)
+
 	api := engine.Group("/api")
 	{
 		setupArticleRoutes(api)
@@ -24,6 +27,20 @@ func Setup(engine *gin.Engine) {
 		setupIpRoutes(api)
 		setupRoleRoutes(api)
 	}
+}
+
+// authGroup 仅校验登录，供前台用户接口使用
+func authGroup(rg *gin.RouterGroup, path string) *gin.RouterGroup {
+	g := rg.Group(path)
+	g.Use(middleware.AuthRequired())
+	return g
+}
+
+// adminGroup 校验登录 + 后台角色白名单
+func adminGroup(rg *gin.RouterGroup, path string) *gin.RouterGroup {
+	g := rg.Group(path)
+	g.Use(middleware.AuthRequired(), middleware.AdminRequired())
+	return g
 }
 
 func setupArticleRoutes(rg *gin.RouterGroup) {
@@ -42,19 +59,18 @@ func setupArticleRoutes(rg *gin.RouterGroup) {
 		article.GET("/where/list/:typeId", controller.ListCategoryArticle)
 	}
 
-	articleAuth := rg.Group("/article")
-	articleAuth.Use(middleware.AuthRequired())
+	articleAdmin := adminGroup(rg, "/article")
 	{
-		articleAuth.POST("/publish", controller.Publish)
-		articleAuth.POST("/upload/articleCover", controller.UploadArticleCover)
-		articleAuth.POST("/upload/articleImage", controller.UploadArticleImage)
-		articleAuth.GET("/delete/articleCover", controller.DeleteArticleCover)
-		articleAuth.POST("/back/list", controller.ListArticle)
-		articleAuth.GET("/back/update/status", controller.UpdateArticleStatus)
-		articleAuth.POST("/back/update/isTopAndStatus", controller.UpdateArticleIsTopAndStatus)
-		articleAuth.GET("/back/echo/:id", controller.GetArticleEcho)
-		articleAuth.DELETE("/back/delete", controller.DeleteArticle)
-		articleAuth.POST("/upload/stepFile", controller.STEPFileUpload)
+		articleAdmin.POST("/publish", controller.Publish)
+		articleAdmin.POST("/upload/articleCover", controller.UploadArticleCover)
+		articleAdmin.POST("/upload/articleImage", controller.UploadArticleImage)
+		articleAdmin.GET("/delete/articleCover", controller.DeleteArticleCover)
+		articleAdmin.POST("/back/list", controller.ListArticle)
+		articleAdmin.GET("/back/update/status", controller.UpdateArticleStatus)
+		articleAdmin.POST("/back/update/isTopAndStatus", controller.UpdateArticleIsTopAndStatus)
+		articleAdmin.GET("/back/echo/:id", controller.GetArticleEcho)
+		articleAdmin.DELETE("/back/delete", controller.DeleteArticle)
+		articleAdmin.POST("/upload/stepFile", controller.STEPFileUpload)
 	}
 }
 
@@ -62,17 +78,16 @@ func setupCategoryRoutes(rg *gin.RouterGroup) {
 	category := rg.Group("/category")
 	{
 		category.GET("/list", controller.GetCategoryListAll)
-		category.PUT("", controller.AddCategory)
 	}
 
-	categoryAuth := rg.Group("/category")
-	categoryAuth.Use(middleware.AuthRequired())
+	categoryAdmin := adminGroup(rg, "/category")
 	{
-		categoryAuth.POST("/back/list", controller.CategoryList)
-		categoryAuth.GET("/back/get/:id", controller.GetCategoryById)
-		categoryAuth.PUT("/back/add", controller.AddCategory)
-		categoryAuth.POST("/back/update", controller.UpdateCategory)
-		categoryAuth.DELETE("/back/delete", controller.DeleteCategory)
+		categoryAdmin.PUT("", controller.AddCategory)
+		categoryAdmin.POST("/back/list", controller.CategoryList)
+		categoryAdmin.GET("/back/get/:id", controller.GetCategoryById)
+		categoryAdmin.PUT("/back/add", controller.AddCategory)
+		categoryAdmin.POST("/back/update", controller.UpdateCategory)
+		categoryAdmin.DELETE("/back/delete", controller.DeleteCategory)
 	}
 }
 
@@ -80,17 +95,16 @@ func setupTagRoutes(rg *gin.RouterGroup) {
 	tag := rg.Group("/tag")
 	{
 		tag.GET("/list", controller.GetTagListAll)
-		tag.PUT("", controller.AddTag)
 	}
 
-	tagAuth := rg.Group("/tag")
-	tagAuth.Use(middleware.AuthRequired())
+	tagAdmin := adminGroup(rg, "/tag")
 	{
-		tagAuth.POST("/back/list", controller.GetTagsList)
-		tagAuth.GET("/back/get/:id", controller.GetTagById)
-		tagAuth.PUT("/back/add", controller.AddTag)
-		tagAuth.POST("/back/update", controller.UpdateTag)
-		tagAuth.DELETE("/back/delete", controller.DeleteTag)
+		tagAdmin.PUT("", controller.AddTag)
+		tagAdmin.POST("/back/list", controller.GetTagsList)
+		tagAdmin.GET("/back/get/:id", controller.GetTagById)
+		tagAdmin.PUT("/back/add", controller.AddTag)
+		tagAdmin.POST("/back/update", controller.UpdateTag)
+		tagAdmin.DELETE("/back/delete", controller.DeleteTag)
 	}
 }
 
@@ -103,47 +117,51 @@ func setupUserRoutes(rg *gin.RouterGroup) {
 		user.POST("/register", controller.Register)
 	}
 
-	userAuth := rg.Group("/user")
-	userAuth.Use(middleware.AuthRequired())
+	// 前台登录用户可访问
+	userAuth := authGroup(rg, "/user")
 	{
 		userAuth.GET("/auth/info", controller.GetInfo)
-		userAuth.GET("/list", controller.GetAccountList)
-		userAuth.GET("/details/:id", controller.GetUserDetail)
 		userAuth.POST("/info/update", controller.SetUserPwd)
-		userAuth.DELETE("/delete", controller.DeleteUser)
 		userAuth.POST("/update", controller.UpdateUserFront)
 		userAuth.POST("/auth/upload/avatar", controller.UploadUserAvatar)
 		userAuth.GET("/role/user/list", controller.GetRoleUserList)
-		userAuth.POST("/back/update", controller.UpdateUserBack)
-		userAuth.POST("/back/add", controller.CreateUserBack)
-		userAuth.GET("/back/userRoles/:id", controller.GetUserRolesList)
 	}
-}
-func setupRoleRoutes(rg *gin.RouterGroup) {
 
-	roleAuth := rg.Group("/role")
-	roleAuth.Use(middleware.AuthRequired())
+	// 后台管理接口
+	userAdmin := adminGroup(rg, "/user")
 	{
-		roleAuth.POST("/list", controller.GetRoleList)
-		roleAuth.POST("", controller.AddRole)
-		roleAuth.GET("/:id", controller.GetRoleById)
-		roleAuth.PUT("", controller.UpdateRole)
-		roleAuth.DELETE("/:id", controller.DeleteRole)
+		userAdmin.GET("/list", controller.GetAccountList)
+		userAdmin.GET("/details/:id", controller.GetUserDetail)
+		userAdmin.DELETE("/delete", controller.DeleteUser)
+		userAdmin.POST("/back/update", controller.UpdateUserBack)
+		userAdmin.POST("/back/add", controller.CreateUserBack)
+		userAdmin.GET("/back/userRoles/:id", controller.GetUserRolesList)
 	}
 }
+
+func setupRoleRoutes(rg *gin.RouterGroup) {
+	roleAdmin := adminGroup(rg, "/role")
+	{
+		roleAdmin.POST("/list", controller.GetRoleList)
+		roleAdmin.POST("", controller.AddRole)
+		roleAdmin.GET("/:id", controller.GetRoleById)
+		roleAdmin.PUT("", controller.UpdateRole)
+		roleAdmin.DELETE("/:id", controller.DeleteRole)
+	}
+}
+
 func setupBannerRoutes(rg *gin.RouterGroup) {
 	banner := rg.Group("/banners")
 	{
 		banner.GET("/list", controller.GetBannerList)
 	}
 
-	bannerAuth := rg.Group("/banners")
-	bannerAuth.Use(middleware.AuthRequired())
+	bannerAdmin := adminGroup(rg, "/banners")
 	{
-		bannerAuth.GET("/back/list", controller.GetBannerList)
-		bannerAuth.DELETE("/:id", controller.DeleteBanners)
-		bannerAuth.POST("/upload/banner", controller.UploadBannerImage)
-		bannerAuth.PUT("/update/sort/order", controller.UpdateSortOrder)
+		bannerAdmin.GET("/back/list", controller.GetBannerList)
+		bannerAdmin.DELETE("/:id", controller.DeleteBanners)
+		bannerAdmin.POST("/upload/banner", controller.UploadBannerImage)
+		bannerAdmin.PUT("/update/sort/order", controller.UpdateSortOrder)
 	}
 }
 
@@ -153,13 +171,12 @@ func setupMenuRoutes(rg *gin.RouterGroup) {
 		menu.GET("/list/:typeId", controller.GetMenuList)
 	}
 
-	menuAuth := rg.Group("/menu")
-	menuAuth.Use(middleware.AuthRequired())
+	menuAdmin := adminGroup(rg, "/menu")
 	{
-		menuAuth.POST("", controller.AddMenu)
-		menuAuth.GET("/:id", controller.GetByIdMenu)
-		menuAuth.PUT("", controller.UpdateMenu)
-		menuAuth.DELETE("/:id", controller.DeleteMenu)
+		menuAdmin.POST("", controller.AddMenu)
+		menuAdmin.GET("/:id", controller.GetByIdMenu)
+		menuAdmin.PUT("", controller.UpdateMenu)
+		menuAdmin.DELETE("/:id", controller.DeleteMenu)
 	}
 }
 
@@ -170,12 +187,11 @@ func setupWebsiteRoutes(rg *gin.RouterGroup) {
 		website.GET("/front", controller.SelectWebsiteInfo)
 	}
 
-	websiteAuth := rg.Group("/websiteInfo")
-	websiteAuth.Use(middleware.AuthRequired())
+	websiteAdmin := adminGroup(rg, "/websiteInfo")
 	{
-		websiteAuth.POST("/upload/background", controller.UploadWbBackground)
-		websiteAuth.POST("/webInfo", controller.UpdateWebsiteInfo)
-		websiteAuth.POST("/upload/avatar", controller.UploadAvatar)
+		websiteAdmin.POST("/upload/background", controller.UploadWbBackground)
+		websiteAdmin.POST("/webInfo", controller.UpdateWebsiteInfo)
+		websiteAdmin.POST("/upload/avatar", controller.UploadAvatar)
 	}
 }
 

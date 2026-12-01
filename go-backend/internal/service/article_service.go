@@ -269,9 +269,12 @@ func UpdateArticleIsTopAndStatus(ctx context.Context, req request.ArticleTopRequ
 	return nil
 }
 
-// uploadArticleFile 上传文章相关文件到 MinIO
-func uploadArticleFile(file *multipart.FileHeader, prefix string) (string, error) {
-	fileExtension := constant.FileMap[file.Header.Get("Content-Type")]
+// uploadArticleFile 校验图片后上传文章相关文件到 MinIO
+func uploadArticleFile(file *multipart.FileHeader, prefix string, maxMB float64) (string, error) {
+	_, fileExtension, appErr := utils.ValidateImage(file, maxMB)
+	if appErr != nil {
+		return "", appErr
+	}
 	objectName := prefix + utils.GenerateUUID() + fileExtension
 
 	path, err := storage.MinioClient.UploadFromStream(file, objectName)
@@ -283,11 +286,11 @@ func uploadArticleFile(file *multipart.FileHeader, prefix string) (string, error
 }
 
 func UploadArticleCover(file *multipart.FileHeader) (string, error) {
-	return uploadArticleFile(file, "article/articleCover/")
+	return uploadArticleFile(file, "article/articleCover/", float64(constant.UploadPath["1"].Limit))
 }
 
 func UploadArticleImage(file *multipart.FileHeader) (string, error) {
-	return uploadArticleFile(file, "article/articleImage/")
+	return uploadArticleFile(file, "article/articleImage/", float64(constant.UploadPath["2"].Limit))
 }
 
 func DeleteArticleCover(articleCoverUrl string) error {
@@ -355,13 +358,6 @@ func DeleteArticle(ctx context.Context, ids []int64) error {
 		}
 	}
 
-	for _, object := range objectsToDelete {
-		if err := storage.MinioClient.DeleteFile(object); err != nil {
-			log.Printf("文件删除失败: %s, Error: %v", object, err)
-			return errors.WithMessage(errors.ErrInternalServer, "文件删除失败")
-		}
-	}
-
 	var articleTagList []model.ArticleTagModel
 	database.GetDB().Where("article_id IN ?", ids).Find(&articleTagList)
 	articleTagIds := utils.ArrayMap(articleTagList, func(item model.ArticleTagModel) int64 { return item.Id })
@@ -382,6 +378,14 @@ func DeleteArticle(ctx context.Context, ids []int64) error {
 	if err != nil {
 		return errors.Wrap(err, errors.ErrDatabaseError)
 	}
+
+	// 数据库删除成功后再清理对象存储，失败仅记录日志，不影响接口结果
+	for _, object := range objectsToDelete {
+		if err := storage.MinioClient.DeleteFile(object); err != nil {
+			log.Printf("文件删除失败: %s, Error: %v", object, err)
+		}
+	}
+
 	bumpArticleListVersion(ctx)
 	return nil
 }
@@ -400,5 +404,16 @@ func ListTimeLine() ([]response.TimeLineResponse, error) {
 //文件上传
 
 func UploadSTEPFile(file *multipart.FileHeader) (string, error) {
-	return uploadArticleFile(file, "article/stepFile/")
+	fileExtension, appErr := utils.ValidateStep(file, constant.MaxStepFileMB)
+	if appErr != nil {
+		return "", appErr
+	}
+	objectName := "article/stepFile/" + utils.GenerateUUID() + fileExtension
+
+	path, err := storage.MinioClient.UploadFromStream(file, objectName)
+	if err != nil {
+		log.Println("MinIO 流式上传失败: ", err)
+		return "", errors.WithMessage(errors.ErrInternalServer, "文件上传失败")
+	}
+	return path, nil
 }

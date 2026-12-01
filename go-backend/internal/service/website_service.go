@@ -22,7 +22,10 @@ func GetWebsiteInfo() (*model.WebsiteInfoModel, error) {
 
 // uploadWebsiteFileAndUpdateColumn 上传文件到 MinIO 并更新站点信息对应字段
 func uploadWebsiteFileAndUpdateColumn(file *multipart.FileHeader, column string) (string, error) {
-	fileExtension := constant.FileMap[file.Header.Get("Content-Type")]
+	_, fileExtension, appErr := utils.ValidateImage(file, float64(constant.UploadPath["0"].Limit))
+	if appErr != nil {
+		return "", appErr
+	}
 	objectName := constant.UploadPath["0"].Path + utils.GenerateUUID() + fileExtension
 
 	path, err := storage.MinioClient.UploadFromStream(file, objectName)

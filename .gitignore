@@ -9,3 +9,16 @@ KTYA-front-admin/node_modules
 KTYA-front-admin/.github
 KTYA-front-admin/.husky
 KTYA-front-admin/.vscode
+
+dist/
+
+deploy/.env
+deploy/release.env
+deploy/artifacts/
+deploy/backups/
+deploy/mysql/data/
+deploy/minio/data/
+deploy/redis/data/
+deploy/mysql/init/*.sql
+spec.md
+tasks.md

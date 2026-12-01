@@ -1,11 +1,13 @@
 package service
 
 import (
-	"fmt"
+	stderrors "errors"
+	"log"
 	"main/internal/database"
 	"main/internal/model"
 	"main/internal/model/request"
 	"main/internal/model/response"
+	"main/pkg/config"
 	"main/pkg/constant"
 	"main/pkg/errors"
 	"main/pkg/security"
@@ -27,22 +29,28 @@ func Login(params request.UserLoginRequest, isBack bool) (*response.UserLoginRes
 	if err := database.GetDB().Where("username = ?", params.UserName).First(&user).Error; err != nil {
 		return nil, errors.WithMessage(errors.ErrInvalidCredentials, "用户名或密码错误")
 	}
-	// 后台登录校验：绑定普通 user 角色的用户禁止登录后台
+	if !security.CheckPassword(params.Password, user.Password) {
+		return nil, errors.WithMessage(errors.ErrInvalidCredentials, "用户名或密码错误")
+	}
+
+	// is_disable: 0 正常，1 禁用
+	if user.IsDisable == 1 {
+		return nil, errors.WithMessage(errors.ErrForbidden, "账号已被禁用")
+	}
+
+	// 后台登录校验：仅允许后台角色白名单内的用户登录
 	if isBack {
 		var count int64
 		if err := database.GetDB().Model(&model.UserRoleModel{}).
 			Joins("JOIN sys_role ON sys_role.id = sys_user_role.role_id").
-			Where("sys_user_role.user_id = ? AND sys_role.role_key = ?",
-				user.ID, "user").
+			Where("sys_user_role.user_id = ? AND sys_role.role_key IN ?",
+				user.ID, config.Get().Admin.RoleKeys).
 			Count(&count).Error; err != nil {
 			return nil, errors.ErrDatabaseError
 		}
-		if count > 0 {
+		if count == 0 {
 			return nil, errors.WithMessage(errors.ErrForbidden, "无后台登录权限")
 		}
-	}
-	if !security.CheckPassword(params.Password, user.Password) {
-		return nil, errors.WithMessage(errors.ErrInvalidCredentials, "用户名或密码错误")
 	}
 
 	token, err := security.GenerateToken(user.ID, user.UserName)
@@ -76,11 +84,24 @@ func GetUserInfo(userId int64) (*response.UserBackResponse, error) {
 	return &resp, nil
 }
 
-// 获取用户列表
-func GetAccountList() ([]response.AccountListItem, error) {
+// 获取用户列表（分页）
+func GetAccountList(page request.PageRequest) ([]response.AccountListItem, int64, error) {
+	// 未传分页参数时保持旧行为，返回一页最多 100 条
+	if page.Page <= 0 && page.PageSize <= 0 {
+		page.Page, page.PageSize = 1, 100
+	} else {
+		page.Normalize()
+	}
+
+	var total int64
+	if err := database.GetDB().Model(&model.UserModel{}).Count(&total).Error; err != nil {
+		return nil, 0, errors.ErrDatabaseError
+	}
+
 	var users []model.UserModel
-	if err := database.GetDB().Find(&users).Error; err != nil {
-		return nil, errors.ErrDatabaseError
+	if err := database.GetDB().Order("id DESC").
+		Offset(page.Offset()).Limit(page.PageSize).Find(&users).Error; err != nil {
+		return nil, 0, errors.ErrDatabaseError
 	}
 
 	// 查询用户角色关联
@@ -94,7 +115,7 @@ func GetAccountList() ([]response.AccountListItem, error) {
 		var userRoles []model.UserRoleModel
 		if err := database.GetDB().Where("user_id IN ?", userIds).
 			Find(&userRoles).Error; err != nil {
-			return nil, errors.ErrDatabaseError
+			return nil, 0, errors.ErrDatabaseError
 		}
 		for _, ur := range userRoles {
 			userRoleMap[ur.UserID] = append(userRoleMap[ur.UserID], ur.RoleID)
@@ -108,7 +129,7 @@ func GetAccountList() ([]response.AccountListItem, error) {
 		var roles []model.RoleModel
 		if err := database.GetDB().Where("id IN ?", roleIds).
 			Find(&roles).Error; err != nil {
-			return nil, errors.ErrDatabaseError
+			return nil, 0, errors.ErrDatabaseError
 		}
 		for _, r := range roles {
 			roleMap[r.ID] = r
@@ -125,7 +146,7 @@ func GetAccountList() ([]response.AccountListItem, error) {
 		}
 		list = append(list, item)
 	}
-	return list, nil
+	return list, total, nil
 }
 
 // 获取关联角色
@@ -164,41 +185,91 @@ func UpdateUserPassword(userId int64, req request.UserChangePasswordRequest) err
 	return nil
 }
 
-// 删除用户
-func DeleteUser(userIds []int64) error {
-	// 校验用户是否存在
-	var user model.UserModel
-	if err := database.GetDB().Model(&model.UserModel{}).
-		Where("id IN ?", userIds).
-		First(&user).
-		Error; err != nil {
+// 删除用户：数据库删除放入事务，头像清理为 best-effort
+func DeleteUser(userIds []int64, operatorID int64) error {
+	if len(userIds) == 0 {
+		return errors.WithMessage(errors.ErrBadRequest, "请选择要删除的用户")
+	}
+	for _, id := range userIds {
+		if id == operatorID {
+			return errors.WithMessage(errors.ErrBadRequest, "不能删除当前登录用户")
+		}
+	}
+
+	// 管理员保护：删除后至少保留一个 ADMIN 用户
+	adminUserIds, err := findAdminUserIds(userIds)
+	if err != nil {
 		return errors.ErrDatabaseError
 	}
-	if user.ID == 0 {
+	if len(adminUserIds) > 0 {
+		allAdminIds, err := findAdminUserIds(nil)
+		if err != nil {
+			return errors.ErrDatabaseError
+		}
+		if len(allAdminIds)-len(adminUserIds) < 1 {
+			return errors.WithMessage(errors.ErrBadRequest, "不能删除最后一个管理员")
+		}
+	}
+
+	var users []model.UserModel
+	if err := database.GetDB().Where("id IN ?", userIds).Find(&users).Error; err != nil {
+		return errors.ErrDatabaseError
+	}
+	if len(users) == 0 {
 		return errors.WithMessage(errors.ErrBadRequest, "用户不存在")
 	}
 
-	if err := database.GetDB().Where("id IN ?", userIds).Delete(&model.UserModel{}).Error; err != nil {
-		return errors.ErrDatabaseError
-	}
-	// 删除用户角色关联
-	if err := database.GetDB().Where("user_id IN ?", userIds).
-		Delete(&model.UserRoleModel{}).Error; err != nil {
-		return errors.ErrDatabaseError
-	}
-	u, err := url.Parse(user.Avatar)
+	err = database.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("id IN ?", userIds).Delete(&model.UserModel{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id IN ?", userIds).Delete(&model.UserRoleModel{}).Error; err != nil {
+			return err
+		}
+		return nil
+	})
 	if err != nil {
-		fmt.Println("URL 解析失败:", err)
-		return errors.ErrInternalServer
+		return errors.ErrDatabaseError
+	}
+
+	for _, user := range users {
+		if err := deleteAvatarObject(user.Avatar); err != nil {
+			log.Printf("删除用户头像失败: user=%d, url=%s, err=%v", user.ID, user.Avatar, err)
+		}
+	}
+	return nil
+}
+
+// findAdminUserIds 查询拥有 ADMIN 角色的用户 id；userIds 为 nil 时查询全部
+func findAdminUserIds(userIds []int64) ([]int64, error) {
+	db := database.GetDB().Table("sys_user_role AS ur").
+		Joins("JOIN sys_role AS r ON r.id = ur.role_id").
+		Where("r.role_key = ?", "ADMIN")
+	if userIds != nil {
+		db = db.Where("ur.user_id IN ?", userIds)
+	}
+	var ids []int64
+	if err := db.Distinct().Pluck("ur.user_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// deleteAvatarObject 从头像 URL 中解析对象名并删除
+func deleteAvatarObject(avatar string) error {
+	if avatar == "" {
+		return nil
+	}
+	u, err := url.Parse(avatar)
+	if err != nil {
+		return err
 	}
 	trimmed := strings.TrimPrefix(u.Path, "/")
 	parts := strings.Split(trimmed, "/")
-	newPath := path.Join(parts[1:]...)
-	err = storage.MinioClient.DeleteFile(newPath)
-	if err != nil {
-		return errors.Wrap(err, errors.ErrInternalServer)
+	if len(parts) < 2 {
+		return nil
 	}
-	return nil
+	return storage.MinioClient.DeleteFile(path.Join(parts[1:]...))
 }
 
 // 前台修改用户信息
@@ -277,10 +348,7 @@ func CreateUserBack(req request.UserBackCreateRequest) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return errors.ErrDatabaseError
-	}
-	return nil
+	return translateUserDBError(err)
 }
 
 // 后台修改用户：更新基本信息并重新绑定角色
@@ -345,10 +413,22 @@ func UpdateUserBack(req request.UserBackUpdateRequest) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return errors.ErrDatabaseError
+	return translateUserDBError(err)
+}
+
+// translateUserDBError 将用户写入错误转换为友好提示，避免回显 SQL 细节
+func translateUserDBError(err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	if appErr, ok := err.(*errors.AppError); ok {
+		return appErr
+	}
+	if stderrors.Is(err, gorm.ErrDuplicatedKey) {
+		return errors.WithMessage(errors.ErrBadRequest, "用户名或邮箱已存在")
+	}
+	log.Printf("用户数据写入失败: %v", err)
+	return errors.ErrDatabaseError
 }
 
 // 上传用户头像
@@ -358,7 +438,10 @@ func UploadUserAvatar(file *multipart.FileHeader) (string, error) {
 
 // 用户头像上传
 func UploadUserAvatarMinio(file *multipart.FileHeader) (string, error) {
-	fileExtension := constant.FileMap[file.Header.Get("Content-Type")]
+	_, fileExtension, appErr := utils.ValidateImage(file, constant.MaxAvatarMB)
+	if appErr != nil {
+		return "", appErr
+	}
 	objectName := "user_avatar/" + utils.GenerateUUID() + fileExtension
 
 	path, err := storage.MinioClient.UploadFromStream(file, objectName)

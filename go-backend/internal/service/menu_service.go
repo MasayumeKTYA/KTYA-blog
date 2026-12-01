@@ -8,6 +8,7 @@ import (
 	"main/pkg/errors"
 
 	"github.com/jinzhu/copier"
+	"gorm.io/gorm"
 )
 
 func GetMenuList() ([]response.MenuResponse, error) {
@@ -48,8 +49,36 @@ func UpdateMenu(req request.MenuRequest) error {
 	return nil
 }
 
+// DeleteMenu 递归删除菜单及其子菜单，并清理角色-菜单关联
 func DeleteMenu(id int64) error {
-	if err := database.GetDB().Delete(&model.MenuModel{}, id).Error; err != nil {
+	err := database.Transaction(func(tx *gorm.DB) error {
+		ids := []int64{id}
+		frontier := []int64{id}
+
+		// 逐层收集子孙菜单 id
+		for len(frontier) > 0 {
+			var children []int64
+			if err := tx.Model(&model.MenuModel{}).
+				Where("parent_id IN ?", frontier).
+				Pluck("id", &children).Error; err != nil {
+				return err
+			}
+			if len(children) == 0 {
+				break
+			}
+			ids = append(ids, children...)
+			frontier = children
+		}
+
+		if err := tx.Where("id IN ?", ids).Delete(&model.MenuModel{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DELETE FROM sys_role_menu WHERE menu_id IN ?", ids).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return errors.ErrDatabaseError
 	}
 	return nil

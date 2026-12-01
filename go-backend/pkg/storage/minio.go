@@ -26,7 +26,20 @@ func InitMinio(cfg *config.MinioConfig) error {
 	if err != nil {
 		return fmt.Errorf("failed to create minio client: %w", err)
 	}
-	publicReadPolicy := `{
+
+	// 先确保 bucket 存在，再基于实际 bucket 名设置公开读策略
+	exists, err := client.BucketExists(cfg.Bucket)
+	if err != nil {
+		return fmt.Errorf("failed to check bucket: %w", err)
+	}
+	if !exists {
+		if err := client.MakeBucket(cfg.Bucket, ""); err != nil {
+			return fmt.Errorf("failed to create bucket: %w", err)
+		}
+		log.Printf("Created bucket: %s", cfg.Bucket)
+	}
+
+	publicReadPolicy := fmt.Sprintf(`{
   "Version": "2012-10-17",
   "Statement": [
     {
@@ -37,7 +50,7 @@ func InitMinio(cfg *config.MinioConfig) error {
         "s3:ListBucket",
         "s3:ListBucketMultipartUploads"
       ],
-      "Resource": ["arn:aws:s3:::file"]
+      "Resource": ["arn:aws:s3:::%s"]
     },
     {
       "Effect": "Allow",
@@ -46,28 +59,18 @@ func InitMinio(cfg *config.MinioConfig) error {
         "s3:GetObject",
         "s3:ListMultipartUploadParts"
       ],
-      "Resource": ["arn:aws:s3:::file/*"]
+      "Resource": ["arn:aws:s3:::%s/*"]
     }
   ]
-}`
-	client.SetBucketPolicy("file", publicReadPolicy)
+}`, cfg.Bucket, cfg.Bucket)
+	if err := client.SetBucketPolicy(cfg.Bucket, publicReadPolicy); err != nil {
+		return fmt.Errorf("failed to set bucket policy: %w", err)
+	}
 
 	MinioClient = &MinioStorage{
 		Client:     client,
 		BucketName: cfg.Bucket,
 		PublicURL:  cfg.PublicURL,
-	}
-
-	exists, err := client.BucketExists(cfg.Bucket)
-	if err != nil {
-		return fmt.Errorf("failed to check bucket: %w", err)
-	}
-
-	if !exists {
-		if err := client.MakeBucket(cfg.Bucket, ""); err != nil {
-			return fmt.Errorf("failed to create bucket: %w", err)
-		}
-		log.Printf("Created bucket: %s", cfg.Bucket)
 	}
 
 	log.Println("MinIO connected successfully")
@@ -96,7 +99,7 @@ func (m *MinioStorage) UploadFromStream(file *multipart.FileHeader, objectName s
 	}
 	defer reader.Close()
 
-	_, err = m.Client.PutObject(m.BucketName, objectName, reader, -1, minio.PutObjectOptions{
+	_, err = m.Client.PutObject(m.BucketName, objectName, reader, file.Size, minio.PutObjectOptions{
 		ContentType: file.Header.Get("Content-Type"),
 	})
 	if err != nil {

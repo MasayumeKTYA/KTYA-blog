@@ -19,8 +19,10 @@ func UploadBannerImage(file *multipart.FileHeader) (string, error) {
 		return "", errors.WithMessage(errors.ErrBadRequest, "最多只能传5张")
 	}
 
-	fileContentType := file.Header.Get("Content-Type")
-	fileExtension := constant.FileMap[fileContentType]
+	fileContentType, fileExtension, appErr := utils.ValidateImage(file, float64(constant.UploadPath["3"].Limit))
+	if appErr != nil {
+		return "", appErr
+	}
 	objectName := "banners/" + utils.GenerateUUID() + fileExtension
 
 	path, err := storage.MinioClient.UploadFromStream(file, objectName)

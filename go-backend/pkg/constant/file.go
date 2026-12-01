@@ -40,6 +40,11 @@ var UploadPath = map[string]UploadPathConfig{
 }
 
 const (
+	MaxAvatarMB   = 1.0  // 用户头像最大 1MB
+	MaxStepFileMB = 50.0 // STEP 模型最大 50MB
+)
+
+const (
 	ArticleStatusPublic  = 1
 	ArticleStatusPrivate = 2
 	ArticleStatusDraft   = 3
